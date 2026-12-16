@@ -5,9 +5,19 @@
  * @format
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View, TouchableOpacity, Text, Alert } from 'react-native';
+import type { GestureResponderEvent } from 'react-native';
 import { Camera, useCameraDevice } from 'react-native-vision-camera';
+import {
+  clampZoom,
+  formatZoom,
+  getPinchDistance,
+  getPinchZoom,
+  getZoomPresets,
+  getZoomRange,
+  isPresetActive,
+} from './src/zoom';
 
 export default function App() {
   // 相机引用
@@ -18,6 +28,14 @@ export default function App() {
   const [hasPermission, setHasPermission] = useState(false);
   // 录制状态
   const [isRecording, setIsRecording] = useState(false);
+  // 用户选择的变焦倍数，null 表示使用设备默认的 1x
+  const [selectedZoom, setSelectedZoom] = useState<number | null>(null);
+  // 双指捏合开始时的指间距离和变焦倍数
+  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
+
+  const zoomRange = useMemo(() => getZoomRange(device), [device]);
+  const zoomPresets = useMemo(() => getZoomPresets(zoomRange), [zoomRange]);
+  const zoom = clampZoom(selectedZoom ?? zoomRange.neutral, zoomRange);
 
   // 请求权限
   useEffect(() => {
@@ -81,6 +99,33 @@ export default function App() {
     }
   };
 
+  const isPinch = (event: GestureResponderEvent) =>
+    event.nativeEvent.touches.length >= 2;
+
+  const onPinchMove = (event: GestureResponderEvent) => {
+    const distance = getPinchDistance(event.nativeEvent.touches);
+    if (distance == null) {
+      pinchStart.current = null;
+      return;
+    }
+    if (pinchStart.current == null) {
+      pinchStart.current = { distance, zoom };
+      return;
+    }
+    setSelectedZoom(
+      getPinchZoom(
+        pinchStart.current.zoom,
+        pinchStart.current.distance,
+        distance,
+        zoomRange,
+      ),
+    );
+  };
+
+  const onPinchEnd = () => {
+    pinchStart.current = null;
+  };
+
   if (!hasPermission) {
     return (
       <View style={styles.container}>
@@ -99,17 +144,61 @@ export default function App() {
 
   return (
     <View style={styles.container}>
-      <Camera
-        ref={camera}
+      {/* 捏合手势由 JS 处理，这样变焦倍数显示和预设按钮才能与实际变焦保持一致 */}
+      <View
         style={styles.camera}
-        device={device}
-        isActive={true}
-        photo={true}
-        video={true}
-        audio={true}
-        enableZoomGesture={true}
-        onFrameProcessed={onFrameCapture}  // 添加帧处理回调
-      />
+        collapsable={false}
+        testID="camera-gesture-area"
+        onStartShouldSetResponder={isPinch}
+        onMoveShouldSetResponder={isPinch}
+        onResponderMove={onPinchMove}
+        onResponderRelease={onPinchEnd}
+        onResponderTerminate={onPinchEnd}
+      >
+        <Camera
+          ref={camera}
+          style={StyleSheet.absoluteFill}
+          device={device}
+          isActive={true}
+          photo={true}
+          video={true}
+          audio={true}
+          zoom={zoom}
+          onFrameProcessed={onFrameCapture}  // 添加帧处理回调
+        />
+      </View>
+      {zoomPresets.length > 1 && (
+        <View style={styles.zoomContainer} pointerEvents="box-none">
+          <Text style={styles.zoomLabel} testID="zoom-label">
+            {formatZoom(zoom, zoomRange)}
+          </Text>
+          <View style={styles.zoomPresets}>
+            {zoomPresets.map((preset) => {
+              const isActive = isPresetActive(zoom, preset, zoomRange);
+              return (
+                <TouchableOpacity
+                  key={preset.label}
+                  style={[styles.zoomPreset, isActive && styles.zoomPresetActive]}
+                  onPress={() => setSelectedZoom(preset.zoom)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`变焦 ${preset.label}`}
+                  accessibilityState={{ selected: isActive }}
+                  testID={`zoom-preset-${preset.label}`}
+                >
+                  <Text
+                    style={[
+                      styles.zoomPresetText,
+                      isActive && styles.zoomPresetTextActive,
+                    ]}
+                  >
+                    {preset.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      )}
       <View style={styles.buttonContainer}>
         <TouchableOpacity style={styles.button} onPress={takePhoto}>
           <Text style={styles.buttonText}>拍照</Text>
@@ -133,6 +222,46 @@ const styles = StyleSheet.create({
   },
   camera: {
     flex: 1,
+  },
+  zoomContainer: {
+    position: 'absolute',
+    bottom: 110,
+    width: '100%',
+    alignItems: 'center',
+  },
+  zoomLabel: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 8,
+    textShadowColor: 'rgba(0, 0, 0, 0.6)',
+    textShadowRadius: 3,
+  },
+  zoomPresets: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
+    borderRadius: 22,
+    padding: 4,
+  },
+  zoomPreset: {
+    minWidth: 44,
+    height: 36,
+    borderRadius: 18,
+    marginHorizontal: 2,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  zoomPresetActive: {
+    backgroundColor: 'white',
+  },
+  zoomPresetText: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  zoomPresetTextActive: {
+    color: 'black',
   },
   buttonContainer: {
     position: 'absolute',
