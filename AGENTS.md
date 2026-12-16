@@ -26,7 +26,7 @@ Pre-existing lint errors exist in `App.tsx` (unused variable, trailing spaces). 
 npm test
 ```
 
-The single test (`__tests__/App.test.tsx`) fails with `system/camera-module-not-found` because `react-native-vision-camera` native module is not linked in the Jest environment. A Jest mock for the native module would be needed to make it pass. This is a pre-existing issue.
+`react-native-vision-camera` has no native module in the Jest environment, so `__tests__/App.test.tsx` mocks it with `jest.mock`. Any new test that imports `App.tsx` needs the same mock, otherwise it fails with `system/camera-module-not-found`.
 
 ### Android build
 
