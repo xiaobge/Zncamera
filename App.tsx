@@ -102,14 +102,16 @@ export default function App() {
   const isPinch = (event: GestureResponderEvent) =>
     event.nativeEvent.touches.length >= 2;
 
+  const onPinchStart = (event: GestureResponderEvent) => {
+    const distance = getPinchDistance(event.nativeEvent.touches);
+    pinchStart.current = distance == null ? null : { distance, zoom };
+  };
+
   const onPinchMove = (event: GestureResponderEvent) => {
     const distance = getPinchDistance(event.nativeEvent.touches);
-    if (distance == null) {
-      pinchStart.current = null;
-      return;
-    }
-    if (pinchStart.current == null) {
-      pinchStart.current = { distance, zoom };
+    // 抬起一根手指后再次按下时重新记录起点，避免变焦跳变
+    if (distance == null || pinchStart.current == null) {
+      onPinchStart(event);
       return;
     }
     setSelectedZoom(
@@ -151,6 +153,7 @@ export default function App() {
         testID="camera-gesture-area"
         onStartShouldSetResponder={isPinch}
         onMoveShouldSetResponder={isPinch}
+        onResponderGrant={onPinchStart}
         onResponderMove={onPinchMove}
         onResponderRelease={onPinchEnd}
         onResponderTerminate={onPinchEnd}

@@ -157,6 +157,19 @@ describe('zoom', () => {
     expect(getCameraZoom(root)).toBe(3);
   });
 
+  test('measures the pinch from where the gesture was granted', async () => {
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      getGestureArea(root).props.onResponderGrant(
+        pinchEvent([100, 300], [200, 300]),
+      );
+    });
+    await pinch(root, pinchEvent([50, 300], [250, 300]));
+
+    expect(getCameraZoom(root)).toBe(2);
+  });
+
   test('pinching clamps to the device zoom range', async () => {
     const root = await renderApp();
 
