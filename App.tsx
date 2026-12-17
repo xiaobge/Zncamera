@@ -6,9 +6,10 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, View, TouchableOpacity, Text, Alert, Platform, Linking } from 'react-native';
+import { StyleSheet, View, TouchableOpacity, Text, Alert, Platform, Linking, ScrollView, AppState, AppStateStatus } from 'react-native';
 import { Camera, useCameraDevice } from 'react-native-vision-camera';
 import RNFS from 'react-native-fs';
+import OpenAI from 'openai';
 
 export default function App() {
   // 相机引用
@@ -19,6 +20,16 @@ export default function App() {
   const [hasPermission, setHasPermission] = useState(false);
   // 录制状态
   const [isRecording, setIsRecording] = useState(false);
+  // 添加识别结果状态
+  const [recognitionResult, setRecognitionResult] = useState<string>('');
+  // 添加相机激活状态
+  const [isCameraActive, setIsCameraActive] = useState(true);
+
+  // 添加 OpenAI 客户端
+  const openai = new OpenAI({
+    apiKey: "",
+    baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  });
 
   // 检查权限状态
   const checkPermissions = async () => {
@@ -72,9 +83,7 @@ export default function App() {
   const takePhoto = async () => {
     try {
       const photo = await camera.current?.takePhoto({
-        qualityPrioritization: 'quality',
         flash: 'auto',
-        enableAutoRedEyeReduction: true,
       });
       
       if (photo?.path) {
@@ -125,17 +134,83 @@ export default function App() {
     }
   };
 
-  // 添加视频帧回调
-  const onFrameCapture = (frame: any) => {
+  // 修改识别函数
+  const recognizeImage = async (imagePath: string) => {
     try {
-      // 这里可以处理视频帧数据
-      console.log('收到视频帧:', {
-        width: frame.width,
-        height: frame.height,
-        timestamp: frame.timestamp
+      setRecognitionResult('正在识别...');
+      const base64Image = await RNFS.readFile(imagePath, 'base64');
+      const dataUrl = `data:image/jpeg;base64,${base64Image}`;
+
+      const response = await openai.chat.completions.create({
+        model: "qwen-vl-max",
+        messages: [{
+          role: "user",
+          content: [
+            { 
+              type: "text", 
+              text: "1. 请简要描述这张图片的内容\n2. 从摄影构图的角度，分析这张照片的优缺点\n3. 给出2-3条具体的改进建议" 
+            },
+            { 
+              type: "image_url",
+              image_url: {
+                url: dataUrl
+              }
+            }
+          ]
+        }]
       });
+
+      const result = response.choices[0]?.message?.content || '无法识别图片内容';
+      
+      // 格式化显示结果
+      const formattedResult = `
+📷 图片内容：
+${result.split('\n').join('\n')}
+`;
+      
+      setRecognitionResult(formattedResult);
     } catch (error) {
-      console.error('处理视频帧出错:', error);
+      console.error('识别错误:', error);
+      setRecognitionResult('识别失败，请重试');
+    }
+  };
+
+  // 修改拍照配置
+  const handleRecognize = async () => {
+    try {
+      const photo = await camera.current?.takePhoto({
+        flash: 'off',
+        qualityPrioritization: 'quality'
+      });
+      
+      if (photo?.path) {
+        await recognizeImage(photo.path);
+      }
+    } catch (error) {
+      console.error('拍照失败:', error);
+      Alert.alert('错误', '无法获取图像');
+    }
+  };
+
+  // 监听应用状态变化
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  // 处理应用状态变化
+  const handleAppStateChange = async (nextAppState: AppStateStatus) => {
+    if (nextAppState === 'active') {
+      // 应用回到前台，重新激活相机
+      setIsCameraActive(true);
+      // 重新检查权限
+      await checkPermissions();
+    } else if (nextAppState === 'background' || nextAppState === 'inactive') {
+      // 应用进入后台，停用相机
+      setIsCameraActive(false);
     }
   };
 
@@ -166,20 +241,43 @@ export default function App() {
 
   return (
     <View style={styles.container}>
-      <Camera
-        ref={camera}
-        style={styles.camera}
-        device={device}
-        isActive={true}
-        photo={true}
-        video={true}
-        audio={true}
-        enableZoomGesture={true}
-        onFrameProcessed={onFrameCapture}
-      />
-      
-      {/* 添加红圈 */}
-      <View style={styles.redCircle} />
+      <View style={styles.cameraContainer}>
+        <Camera
+          ref={camera}
+          style={styles.camera}
+          device={device}
+          isActive={isCameraActive}
+          photo={true}
+          video={true}
+          audio={true}
+          enableZoomGesture={true}
+        />
+        
+        {/* 添加九宫格 */}
+        <View style={styles.gridContainer}>
+          {/* 垂直线 */}
+          <View style={[styles.gridLine, styles.verticalLine, { left: '33.33%' }]} />
+          <View style={[styles.gridLine, styles.verticalLine, { left: '66.66%' }]} />
+          {/* 水平线 */}
+          <View style={[styles.gridLine, styles.horizontalLine, { top: '33.33%' }]} />
+          <View style={[styles.gridLine, styles.horizontalLine, { top: '66.66%' }]} />
+        </View>
+        
+        {/* 红圈 */}
+        <View style={styles.redCircle} />
+
+        {/* 添加可滚动的识别结果显示区域 */}
+        {recognitionResult ? (
+          <View style={styles.resultContainer}>
+            <ScrollView 
+              style={styles.resultScroll}
+              showsVerticalScrollIndicator={true}
+            >
+              <Text style={styles.resultText}>{recognitionResult}</Text>
+            </ScrollView>
+          </View>
+        ) : null}
+      </View>
 
       <View style={styles.buttonContainer}>
         <TouchableOpacity style={styles.button} onPress={takePhoto}>
@@ -193,6 +291,12 @@ export default function App() {
             {isRecording ? '停止录制' : '开始录制'}
           </Text>
         </TouchableOpacity>
+        <TouchableOpacity 
+          style={styles.button}
+          onPress={handleRecognize}
+        >
+          <Text style={styles.buttonText}>识别</Text>
+        </TouchableOpacity>
       </View>
     </View>
   );
@@ -201,16 +305,24 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: 'black', // 添加背景色
+  },
+  cameraContainer: {
+    height: '85%', // 或者使用具体数值，如 height: 650
+    width: '100%',
+    backgroundColor: 'black',
   },
   camera: {
     flex: 1,
   },
   buttonContainer: {
-    position: 'absolute',
-    bottom: 40,
+    padding: 20,
     width: '100%',
     flexDirection: 'row',
     justifyContent: 'space-evenly',
+    backgroundColor: 'black',
+    flexWrap: 'wrap', // 允许按钮换行
+    gap: 10, // 按钮之间的间距
   },
   button: {
     backgroundColor: 'white',
@@ -255,5 +367,43 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     textAlign: 'center',
+  },
+  gridContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  gridLine: {
+    position: 'absolute',
+    backgroundColor: 'rgba(255, 255, 255, 0.4)',
+  },
+  verticalLine: {
+    width: 1,
+    height: '100%',
+  },
+  horizontalLine: {
+    height: 1,
+    width: '100%',
+  },
+  resultContainer: {
+    position: 'absolute',
+    bottom: 20,
+    left: 10,
+    right: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    padding: 10,
+    borderRadius: 10,
+    maxHeight: '30%',
+  },
+  resultScroll: {
+    maxHeight: '100%',
+  },
+  resultText: {
+    color: 'white',
+    fontSize: 15,
+    lineHeight: 22,  // 增加行高
+    padding: 5,      // 添加内边距
   },
 });
