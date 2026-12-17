@@ -3,11 +3,14 @@
  */
 
 import React from 'react';
-import {AppState, Text} from 'react-native';
+import {AppState, Image, Text} from 'react-native';
 import type {AppStateStatus} from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
+import Svg from 'react-native-svg';
 import {Camera} from 'react-native-vision-camera';
 import App from '../App';
+import {CompositionGuide} from '../CompositionGuide';
+import {ImageOverlay} from '../ImageOverlay';
 
 let mockDevice: {minZoom: number; maxZoom: number; neutralZoom: number};
 const mockTakePhoto = jest.fn();
@@ -98,6 +101,25 @@ function findButton(root: ReactTestRenderer.ReactTestInstance, label: string) {
       node.findAllByType(Text).some(text => text.props.children === label),
   )[0];
 }
+
+function getGuide(root: ReactTestRenderer.ReactTestInstance) {
+  return root.findByType(CompositionGuide).props;
+}
+
+async function pressToggle(
+  root: ReactTestRenderer.ReactTestInstance,
+  key: string,
+) {
+  await ReactTestRenderer.act(async () => {
+    root.findAllByProps({testID: `guide-toggle-${key}`})[0].props.onPress();
+  });
+}
+
+function getReferenceImage(root: ReactTestRenderer.ReactTestInstance) {
+  return root.findByType(ImageOverlay).findAllByType(Image)[0]?.props.source;
+}
+
+const THIRDS = ['thirds-v1', 'thirds-v2', 'thirds-h1', 'thirds-h2'];
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -316,5 +338,121 @@ describe('zoom alongside the other camera features', () => {
     });
     expect(root.findByType(Camera).props.isActive).toBe(true);
     expect(getCameraZoom(root)).toBe(5);
+  });
+});
+
+describe('composition layer', () => {
+  test('shows the grid and the human figure by default', async () => {
+    const root = await renderApp();
+
+    expect(getGuide(root).lines).toEqual(THIRDS);
+    expect(getGuide(root).areas).toEqual([
+      {x: 50, y: 50, text: '主体位置', width: 40, height: 60},
+    ]);
+    expect(getGuide(root).showSpaceLines).toBe(false);
+    expect(root.findAllByType(Svg)).toHaveLength(1);
+    expect(getReferenceImage(root)).toBeUndefined();
+  });
+
+  test('the grid, figure and space-line toggles switch their own layer', async () => {
+    const root = await renderApp();
+
+    await pressToggle(root, 'grid');
+    expect(getGuide(root).lines).toEqual([]);
+    expect(getGuide(root).areas).toHaveLength(1);
+
+    await pressToggle(root, 'figure');
+    expect(getGuide(root).areas).toEqual([]);
+    expect(root.findAllByType(Svg)).toHaveLength(0);
+
+    await pressToggle(root, 'space-lines');
+    expect(getGuide(root).showSpaceLines).toBe(true);
+
+    await pressToggle(root, 'grid');
+    expect(getGuide(root).lines).toEqual(THIRDS);
+  });
+
+  test('the reference toggle shows a silhouette that changes when tapped', async () => {
+    const root = await renderApp();
+
+    await pressToggle(root, 'overlay');
+    const first = getReferenceImage(root);
+    expect(first).toBeDefined();
+
+    await ReactTestRenderer.act(async () => {
+      root
+        .findByType(ImageOverlay)
+        .findAll(node => typeof node.props.onPress === 'function')[0]
+        .props.onPress();
+    });
+    expect(getReferenceImage(root)).toBeDefined();
+    expect(getReferenceImage(root)).not.toEqual(first);
+
+    await pressToggle(root, 'overlay');
+    expect(getReferenceImage(root)).toBeUndefined();
+  });
+
+  test('zoom still works while the reference silhouette is shown', async () => {
+    const root = await renderApp();
+    await pressToggle(root, 'overlay');
+
+    await ReactTestRenderer.act(async () => {
+      findPreset(root, '2x').props.onPress();
+    });
+    await pinch(
+      root,
+      pinchEvent([100, 300], [200, 300]),
+      pinchEvent([50, 300], [250, 300]),
+    );
+
+    expect(getCameraZoom(root)).toBe(4);
+    expect(getReferenceImage(root)).toBeDefined();
+  });
+
+  test('a recognition result drives the figure and the suggested lines', async () => {
+    mockTakePhoto.mockResolvedValue({path: '/tmp/photo.jpg'});
+    mockReadFile.mockResolvedValue('BASE64');
+    mockCreateCompletion.mockResolvedValue({
+      choices: [
+        {
+          message: {
+            content: '这是一张半身人像，符合三分法，可以尝试黄金分割，主体向左移一点',
+          },
+        },
+      ],
+    });
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      await findButton(root, '识别').props.onPress();
+    });
+
+    expect(getGuide(root).areas.map((area: {text: string}) => area.text)).toEqual(
+      ['半身人像区域', '→ 建议位置'],
+    );
+    expect(getGuide(root).lines).toEqual([...THIRDS, 'golden']);
+
+    await pressToggle(root, 'grid');
+    expect(getGuide(root).lines).toEqual(['golden']);
+
+    await pressToggle(root, 'figure');
+    expect(getGuide(root).lines).toEqual([]);
+    expect(getGuide(root).areas).toEqual([]);
+  });
+
+  test('a result without composition keywords keeps the default figure', async () => {
+    mockTakePhoto.mockResolvedValue({path: '/tmp/photo.jpg'});
+    mockReadFile.mockResolvedValue('BASE64');
+    mockCreateCompletion.mockResolvedValue({
+      choices: [{message: {content: '一张桌面的照片'}}],
+    });
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      await findButton(root, '识别').props.onPress();
+    });
+
+    expect(getGuide(root).lines).toEqual(THIRDS);
+    expect(getGuide(root).areas[0].text).toBe('主体位置');
   });
 });

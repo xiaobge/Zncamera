@@ -1,161 +1,132 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, StatusBar } from 'react-native';
 import { CompositionGuide } from './CompositionGuide';
+import { ImageOverlay } from './ImageOverlay';
+import { CompositionGuideType } from './types';
 
-const MainScreen: React.FC = () => {
+interface MainScreenProps {
+  // 识别结果解析出的构图建议；没有时显示示例的主体位置
+  analysis?: CompositionGuideType | null;
+}
+
+const THIRDS_LINES = ['thirds-v1', 'thirds-v2', 'thirds-h1', 'thirds-h2'];
+
+// 示例区域数据
+const DEFAULT_AREAS = [
+  {
+    x: 50,
+    y: 50,
+    text: '主体位置',
+    width: 40,
+    height: 60,
+  },
+];
+
+/**
+ * 构图图层：叠在 App 的相机预览上，显示网格、人形轮廓、辅助线和参考图，
+ * 并在预览顶部提供它们的开关。自身不拦截触摸，只有开关和参考图可以点。
+ */
+const MainScreen: React.FC<MainScreenProps> = ({ analysis }) => {
   // 状态管理
-  const [showOverlay1, setShowOverlay1] = useState(false);
-  const [showOverlay2, setShowOverlay2] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
+  const [showFigure, setShowFigure] = useState(true);
   const [showSpaceLines, setShowSpaceLines] = useState(false);
+  const [showOverlay, setShowOverlay] = useState(false);
 
-  // 示例区域数据
-  const areas = [
-    {
-      x: 50,
-      y: 50,
-      text: '主体位置',
-      width: 40,
-      height: 60
-    }
+  // 三分线只由“网格”开关控制，识别结果里的其他构图线跟随“人形”开关
+  const suggestedLines = (analysis?.lines ?? []).filter(
+    (line) => !THIRDS_LINES.includes(line),
+  );
+  const lines = [
+    ...(showGrid ? THIRDS_LINES : []),
+    ...(showFigure ? suggestedLines : []),
+  ];
+  const suggestedAreas = analysis?.areas ?? [];
+  const figureAreas = suggestedAreas.length > 0 ? suggestedAreas : DEFAULT_AREAS;
+  const areas = showFigure ? figureAreas : [];
+
+  const toggles = [
+    { key: 'grid', label: '网格', active: showGrid, onPress: () => setShowGrid(!showGrid) },
+    { key: 'figure', label: '人形', active: showFigure, onPress: () => setShowFigure(!showFigure) },
+    { key: 'space-lines', label: '辅助线', active: showSpaceLines, onPress: () => setShowSpaceLines(!showSpaceLines) },
+    { key: 'overlay', label: '参考图', active: showOverlay, onPress: () => setShowOverlay(!showOverlay) },
   ];
 
-  // 示例线条数据
-  const lines = ['thirds-v1', 'thirds-v2', 'thirds-h1', 'thirds-h2'];
-
-  // 切换覆盖图片1显示状态
-  const toggleOverlay1 = () => {
-    setShowOverlay1(!showOverlay1);
-  };
-
-  // 切换覆盖图片2显示状态
-  const toggleOverlay2 = () => {
-    setShowOverlay2(!showOverlay2);
-  };
-
-  // 切换网格显示状态
-  const toggleGrid = () => {
-    setShowGrid(!showGrid);
-  };
-
-  // 切换空间线显示状态
-  const toggleSpaceLines = () => {
-    setShowSpaceLines(!showSpaceLines);
-  };
-
   return (
-    <SafeAreaView style={styles.container}>
-      {/* 相机预览区域 - 这里应该是您的相机组件 */}
-      <View style={styles.cameraPreview}>
-        {/* 在这里放置您的相机组件 */}
-        
-        {/* 构图指南覆盖层 */}
-        {showGrid && (
-          <CompositionGuide 
-            lines={lines} 
-            areas={areas} 
-            showSpaceLines={showSpaceLines}
-            showOverlay={showOverlay1}
-            showOverlay2={showOverlay2}
-          />
-        )}
+    // collapsable={false} 让内部的 zIndex 只在这个图层里生效，不会盖住预览上的其他控件
+    <View style={styles.container} pointerEvents="box-none" collapsable={false}>
+      {/* 构图指南覆盖层 */}
+      <CompositionGuide
+        lines={lines}
+        areas={areas}
+        showSpaceLines={showSpaceLines}
+      />
+
+      {/* 人形轮廓参考图，点击画面切换下一张 */}
+      <ImageOverlay visible={showOverlay} />
+
+      {/* 顶部开关 */}
+      <View style={styles.toggleRow} pointerEvents="box-none">
+        {toggles.map((toggle) => (
+          <TouchableOpacity
+            key={toggle.key}
+            style={[styles.toggle, toggle.active && styles.toggleActive]}
+            onPress={toggle.onPress}
+            accessibilityRole="button"
+            accessibilityLabel={toggle.label}
+            accessibilityState={{ selected: toggle.active }}
+            testID={`guide-toggle-${toggle.key}`}
+          >
+            <Text style={[styles.toggleText, toggle.active && styles.toggleTextActive]}>
+              {toggle.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
       </View>
-      
-      {/* 底部控制区域 */}
-      <View style={styles.controlsContainer}>
-        {/* 左侧按钮组 */}
-        <View style={styles.leftButtons}>
-          <TouchableOpacity 
-            style={styles.controlButton}
-            onPress={toggleGrid}
-          >
-            <Text style={styles.buttonText}>{showGrid ? '隐藏网格' : '显示网格'}</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity 
-            style={styles.controlButton}
-            onPress={toggleSpaceLines}
-          >
-            <Text style={styles.buttonText}>{showSpaceLines ? '隐藏辅助线' : '显示辅助线'}</Text>
-          </TouchableOpacity>
-        </View>
-        
-        {/* 右侧按钮组 - 参考图按钮 */}
-        <View style={styles.rightButtons}>
-          <TouchableOpacity 
-            style={styles.overlayButton}
-            onPress={toggleOverlay1}
-          >
-            <Text style={styles.overlayButtonText}>{showOverlay1 ? '隐藏参考1' : '显示参考1'}</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity 
-            style={[styles.overlayButton, { marginTop: 10 }]}
-            onPress={toggleOverlay2}
-          >
-            <Text style={styles.overlayButtonText}>{showOverlay2 ? '隐藏参考2' : '显示参考2'}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </SafeAreaView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
-    backgroundColor: '#000',
-  },
-  cameraPreview: {
-    flex: 1,
-    position: 'relative',
-    backgroundColor: '#333', // 临时背景色，实际应该是相机预览
-  },
-  controlsContainer: {
     position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     bottom: 0,
+  },
+  toggleRow: {
+    position: 'absolute',
+    // 预览可能延伸到状态栏下面，开关要避开它
+    top: (StatusBar.currentHeight ?? 0) + 12,
     left: 0,
     right: 0,
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    padding: 20,
+    justifyContent: 'center',
+    // 参考图的 zIndex 是 30，开关要在它上面
+    zIndex: 40,
   },
-  leftButtons: {
-    flexDirection: 'column',
-  },
-  rightButtons: {
-    flexDirection: 'column',
-  },
-  controlButton: {
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 25,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#fff',
-  },
-  buttonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  overlayButton: {
-    backgroundColor: 'rgba(0, 0, 0, 0.8)',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 25,
-    borderWidth: 2,
-    borderColor: '#00ff00',
-    width: 120,
+  toggle: {
+    minWidth: 56,
+    height: 32,
+    borderRadius: 16,
+    marginHorizontal: 4,
+    paddingHorizontal: 12,
     alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
   },
-  overlayButtonText: {
-    color: '#00ff00',
-    fontSize: 14,
-    fontWeight: 'bold',
-    textAlign: 'center',
+  toggleActive: {
+    backgroundColor: 'white',
+  },
+  toggleText: {
+    color: 'white',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  toggleTextActive: {
+    color: 'black',
   },
 });
 
-export default MainScreen; 
+export default MainScreen;

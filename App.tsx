@@ -11,6 +11,9 @@ import type { GestureResponderEvent } from 'react-native';
 import { Camera, useCameraDevice } from 'react-native-vision-camera';
 import RNFS from 'react-native-fs';
 import OpenAI from 'openai';
+import MainScreen from './MainScreen';
+import { CompositionAnalyzer } from './CompositionAnalyzer';
+import { CompositionGuideType } from './types';
 import {
   clampZoom,
   formatZoom,
@@ -32,6 +35,8 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   // 添加识别结果状态
   const [recognitionResult, setRecognitionResult] = useState<string>('');
+  // 从识别结果解析出的构图建议，交给构图图层显示
+  const [compositionAnalysis, setCompositionAnalysis] = useState<CompositionGuideType | null>(null);
   // 添加相机激活状态
   const [isCameraActive, setIsCameraActive] = useState(true);
   // 用户选择的变焦倍数，null 表示使用设备默认的 1x
@@ -187,6 +192,7 @@ ${result.split('\n').join('\n')}
 `;
       
       setRecognitionResult(formattedResult);
+      setCompositionAnalysis(CompositionAnalyzer.analyze(result));
     } catch (error) {
       console.error('识别错误:', error);
       setRecognitionResult('识别失败，请重试');
@@ -311,18 +317,11 @@ ${result.split('\n').join('\n')}
           zoom={zoom}
         />
         
-        {/* 添加九宫格 */}
-        <View style={styles.gridContainer}>
-          {/* 垂直线 */}
-          <View style={[styles.gridLine, styles.verticalLine, { left: '33.33%' }]} />
-          <View style={[styles.gridLine, styles.verticalLine, { left: '66.66%' }]} />
-          {/* 水平线 */}
-          <View style={[styles.gridLine, styles.horizontalLine, { top: '33.33%' }]} />
-          <View style={[styles.gridLine, styles.horizontalLine, { top: '66.66%' }]} />
-        </View>
-        
         {/* 红圈 */}
         <View style={styles.redCircle} />
+
+        {/* 构图图层：九宫格、人形轮廓、辅助线、参考图 */}
+        <MainScreen analysis={compositionAnalysis} />
 
         {/* 识别结果和变焦控件在预览底部自上而下排列，互不遮挡 */}
         <View style={styles.previewFooter} pointerEvents="box-none">
@@ -461,25 +460,6 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     textAlign: 'center',
-  },
-  gridContainer: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  gridLine: {
-    position: 'absolute',
-    backgroundColor: 'rgba(255, 255, 255, 0.4)',
-  },
-  verticalLine: {
-    width: 1,
-    height: '100%',
-  },
-  horizontalLine: {
-    height: 1,
-    width: '100%',
   },
   previewFooter: {
     position: 'absolute',
