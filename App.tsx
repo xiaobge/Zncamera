@@ -5,11 +5,24 @@
  * @format
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View, TouchableOpacity, Text, Alert, Platform, Linking, ScrollView, AppState, AppStateStatus } from 'react-native';
+import type { GestureResponderEvent } from 'react-native';
 import { Camera, useCameraDevice } from 'react-native-vision-camera';
 import RNFS from 'react-native-fs';
 import OpenAI from 'openai';
+import MainScreen from './MainScreen';
+import { CompositionAnalyzer } from './CompositionAnalyzer';
+import { CompositionGuideType } from './types';
+import {
+  clampZoom,
+  formatZoom,
+  getPinchDistance,
+  getPinchZoom,
+  getZoomPresets,
+  getZoomRange,
+  isPresetActive,
+} from './src/zoom';
 
 export default function App() {
   // 相机引用
@@ -22,8 +35,18 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   // 添加识别结果状态
   const [recognitionResult, setRecognitionResult] = useState<string>('');
+  // 从识别结果解析出的构图建议，交给构图图层显示
+  const [compositionAnalysis, setCompositionAnalysis] = useState<CompositionGuideType | null>(null);
   // 添加相机激活状态
   const [isCameraActive, setIsCameraActive] = useState(true);
+  // 用户选择的变焦倍数，null 表示使用设备默认的 1x
+  const [selectedZoom, setSelectedZoom] = useState<number | null>(null);
+  // 双指捏合开始时的指间距离和变焦倍数
+  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
+
+  const zoomRange = useMemo(() => getZoomRange(device), [device]);
+  const zoomPresets = useMemo(() => getZoomPresets(zoomRange), [zoomRange]);
+  const zoom = clampZoom(selectedZoom ?? zoomRange.neutral, zoomRange);
 
   // 添加 OpenAI 客户端
   const openai = new OpenAI({
@@ -169,6 +192,7 @@ ${result.split('\n').join('\n')}
 `;
       
       setRecognitionResult(formattedResult);
+      setCompositionAnalysis(CompositionAnalyzer.analyze(result));
     } catch (error) {
       console.error('识别错误:', error);
       setRecognitionResult('识别失败，请重试');
@@ -214,6 +238,35 @@ ${result.split('\n').join('\n')}
     }
   };
 
+  const isPinch = (event: GestureResponderEvent) =>
+    event.nativeEvent.touches.length >= 2;
+
+  const onPinchStart = (event: GestureResponderEvent) => {
+    const distance = getPinchDistance(event.nativeEvent.touches);
+    pinchStart.current = distance == null ? null : { distance, zoom };
+  };
+
+  const onPinchMove = (event: GestureResponderEvent) => {
+    const distance = getPinchDistance(event.nativeEvent.touches);
+    // 抬起一根手指后再次按下时重新记录起点，避免变焦跳变
+    if (distance == null || pinchStart.current == null) {
+      onPinchStart(event);
+      return;
+    }
+    setSelectedZoom(
+      getPinchZoom(
+        pinchStart.current.zoom,
+        pinchStart.current.distance,
+        distance,
+        zoomRange,
+      ),
+    );
+  };
+
+  const onPinchEnd = () => {
+    pinchStart.current = null;
+  };
+
   if (!hasPermission) {
     return (
       <View style={styles.container}>
@@ -241,7 +294,18 @@ ${result.split('\n').join('\n')}
 
   return (
     <View style={styles.container}>
-      <View style={styles.cameraContainer}>
+      {/* 捏合手势由 JS 处理，这样变焦倍数显示和预设按钮才能与实际变焦保持一致 */}
+      <View
+        style={styles.cameraContainer}
+        collapsable={false}
+        testID="camera-gesture-area"
+        onStartShouldSetResponder={isPinch}
+        onMoveShouldSetResponder={isPinch}
+        onResponderGrant={onPinchStart}
+        onResponderMove={onPinchMove}
+        onResponderRelease={onPinchEnd}
+        onResponderTerminate={onPinchEnd}
+      >
         <Camera
           ref={camera}
           style={styles.camera}
@@ -250,33 +314,62 @@ ${result.split('\n').join('\n')}
           photo={true}
           video={true}
           audio={true}
-          enableZoomGesture={true}
+          zoom={zoom}
         />
-        
-        {/* 添加九宫格 */}
-        <View style={styles.gridContainer}>
-          {/* 垂直线 */}
-          <View style={[styles.gridLine, styles.verticalLine, { left: '33.33%' }]} />
-          <View style={[styles.gridLine, styles.verticalLine, { left: '66.66%' }]} />
-          {/* 水平线 */}
-          <View style={[styles.gridLine, styles.horizontalLine, { top: '33.33%' }]} />
-          <View style={[styles.gridLine, styles.horizontalLine, { top: '66.66%' }]} />
-        </View>
         
         {/* 红圈 */}
         <View style={styles.redCircle} />
 
-        {/* 添加可滚动的识别结果显示区域 */}
-        {recognitionResult ? (
-          <View style={styles.resultContainer}>
-            <ScrollView 
-              style={styles.resultScroll}
-              showsVerticalScrollIndicator={true}
-            >
-              <Text style={styles.resultText}>{recognitionResult}</Text>
-            </ScrollView>
-          </View>
-        ) : null}
+        {/* 构图图层：九宫格、人形轮廓、辅助线、参考图 */}
+        <MainScreen analysis={compositionAnalysis} />
+
+        {/* 识别结果和变焦控件在预览底部自上而下排列，互不遮挡 */}
+        <View style={styles.previewFooter} pointerEvents="box-none">
+          {/* 添加可滚动的识别结果显示区域 */}
+          {recognitionResult ? (
+            <View style={styles.resultContainer}>
+              <ScrollView 
+                style={styles.resultScroll}
+                showsVerticalScrollIndicator={true}
+              >
+                <Text style={styles.resultText}>{recognitionResult}</Text>
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {zoomPresets.length > 1 && (
+            <View style={styles.zoomContainer} pointerEvents="box-none">
+              <Text style={styles.zoomLabel} testID="zoom-label">
+                {formatZoom(zoom, zoomRange)}
+              </Text>
+              <View style={styles.zoomPresets}>
+                {zoomPresets.map((preset) => {
+                  const isActive = isPresetActive(zoom, preset, zoomRange);
+                  return (
+                    <TouchableOpacity
+                      key={preset.label}
+                      style={[styles.zoomPreset, isActive && styles.zoomPresetActive]}
+                      onPress={() => setSelectedZoom(preset.zoom)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`变焦 ${preset.label}`}
+                      accessibilityState={{ selected: isActive }}
+                      testID={`zoom-preset-${preset.label}`}
+                    >
+                      <Text
+                        style={[
+                          styles.zoomPresetText,
+                          isActive && styles.zoomPresetTextActive,
+                        ]}
+                      >
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+        </View>
       </View>
 
       <View style={styles.buttonContainer}>
@@ -368,30 +461,55 @@ const styles = StyleSheet.create({
     fontSize: 16,
     textAlign: 'center',
   },
-  gridContainer: {
+  previewFooter: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
+    justifyContent: 'flex-end',
   },
-  gridLine: {
-    position: 'absolute',
-    backgroundColor: 'rgba(255, 255, 255, 0.4)',
+  zoomContainer: {
+    alignItems: 'center',
+    marginBottom: 12,
   },
-  verticalLine: {
-    width: 1,
-    height: '100%',
+  zoomLabel: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 8,
+    textShadowColor: 'rgba(0, 0, 0, 0.6)',
+    textShadowRadius: 3,
   },
-  horizontalLine: {
-    height: 1,
-    width: '100%',
+  zoomPresets: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
+    borderRadius: 22,
+    padding: 4,
+  },
+  zoomPreset: {
+    minWidth: 44,
+    height: 36,
+    borderRadius: 18,
+    marginHorizontal: 2,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  zoomPresetActive: {
+    backgroundColor: 'white',
+  },
+  zoomPresetText: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  zoomPresetTextActive: {
+    color: 'black',
   },
   resultContainer: {
-    position: 'absolute',
-    bottom: 20,
-    left: 10,
-    right: 10,
+    marginHorizontal: 10,
+    marginBottom: 20,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
     padding: 10,
     borderRadius: 10,
