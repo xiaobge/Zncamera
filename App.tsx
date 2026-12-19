@@ -26,6 +26,7 @@ import OpenAI from 'openai';
 import MainScreen from './MainScreen';
 import { CompositionAnalyzer } from './CompositionAnalyzer';
 import { CompositionGuideType } from './types';
+import { PersonPoseOverlay } from './PersonPoseOverlay';
 import {
   clampZoom,
   formatZoom,
@@ -35,6 +36,15 @@ import {
   getZoomRange,
   isPresetActive,
 } from './src/zoom';
+import {
+  enrichPoseLabels,
+  formatPersonResult,
+  formatPoseResult,
+  getPersonDetectPrompt,
+  getPoseDetectPrompt,
+  parsePersonPoseResult,
+  type PersonPoseResult,
+} from './src/personPose';
 
 const FOCUS_BOX_SIZE = 72;
 const TAP_MOVE_THRESHOLD = 12;
@@ -71,6 +81,10 @@ export default function App() {
   const [recognitionResult, setRecognitionResult] = useState<string>('');
   // 从识别结果解析出的构图建议，交给构图图层显示
   const [compositionAnalysis, setCompositionAnalysis] = useState<CompositionGuideType | null>(null);
+  // 人物 / 姿势识别结果，叠在预览上显示框和骨架
+  const [personPoseResult, setPersonPoseResult] = useState<PersonPoseResult | null>(null);
+  const [showPeopleOverlay, setShowPeopleOverlay] = useState(false);
+  const [showPoseOverlay, setShowPoseOverlay] = useState(false);
   // 添加相机激活状态
   const [isCameraActive, setIsCameraActive] = useState(true);
   // 用户选择的变焦倍数，null 表示使用设备默认的 1x
@@ -321,45 +335,91 @@ export default function App() {
     }
   };
 
+  const captureFrameDataUrl = async () => {
+    const photo = await camera.current?.takePhoto({
+      flash: 'off',
+    });
+    if (!photo?.path) {
+      throw new Error('无法获取图像');
+    }
+    const base64Image = await RNFS.readFile(photo.path, 'base64');
+    return `data:image/jpeg;base64,${base64Image}`;
+  };
+
+  const askVisionModel = async (prompt: string, dataUrl: string) => {
+    const response = await openai.chat.completions.create({
+      model: "qwen-vl-max",
+      messages: [{
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: prompt,
+          },
+          {
+            type: "image_url",
+            image_url: {
+              url: dataUrl
+            }
+          }
+        ]
+      }]
+    });
+    return response.choices[0]?.message?.content || '无法识别图片内容';
+  };
+
   // 修改识别函数
   const recognizeImage = async (imagePath: string) => {
     try {
       setRecognitionResult('正在识别...');
       const base64Image = await RNFS.readFile(imagePath, 'base64');
       const dataUrl = `data:image/jpeg;base64,${base64Image}`;
+      const result = await askVisionModel(
+        "1. 请简要描述这张图片的内容\n2. 从摄影构图的角度，分析这张照片的优缺点\n3. 给出2-3条具体的改进建议",
+        dataUrl,
+      );
 
-      const response = await openai.chat.completions.create({
-        model: "qwen-vl-max",
-        messages: [{
-          role: "user",
-          content: [
-            { 
-              type: "text", 
-              text: "1. 请简要描述这张图片的内容\n2. 从摄影构图的角度，分析这张照片的优缺点\n3. 给出2-3条具体的改进建议" 
-            },
-            { 
-              type: "image_url",
-              image_url: {
-                url: dataUrl
-              }
-            }
-          ]
-        }]
-      });
-
-      const result = response.choices[0]?.message?.content || '无法识别图片内容';
-      
       // 格式化显示结果
       const formattedResult = `
 📷 图片内容：
 ${result.split('\n').join('\n')}
 `;
-      
+
       setRecognitionResult(formattedResult);
       setCompositionAnalysis(CompositionAnalyzer.analyze(result));
     } catch (error) {
       console.error('识别错误:', error);
       setRecognitionResult('识别失败，请重试');
+    }
+  };
+
+  const analyzePeopleOrPose = async (mode: 'person' | 'pose') => {
+    try {
+      setRecognitionResult(mode === 'person' ? '正在识别人物...' : '正在识别姿势...');
+      const dataUrl = await captureFrameDataUrl();
+      const raw = await askVisionModel(
+        mode === 'person' ? getPersonDetectPrompt() : getPoseDetectPrompt(),
+        dataUrl,
+      );
+      const parsed = enrichPoseLabels(parsePersonPoseResult(raw));
+      setPersonPoseResult(parsed);
+      setShowPeopleOverlay(true);
+      setShowPoseOverlay(mode === 'pose' || parsed.people.some(person => person.keypoints.length > 0));
+      setRecognitionResult(
+        mode === 'person' ? formatPersonResult(parsed) : formatPoseResult(parsed),
+      );
+
+      const framingHint = parsed.people
+        .map(person => [person.framing, person.pose].filter(Boolean).join(' '))
+        .join(' ');
+      if (parsed.peopleCount > 0) {
+        setCompositionAnalysis(
+          CompositionAnalyzer.analyze(`人像 ${framingHint}`.trim()),
+        );
+      }
+    } catch (error) {
+      console.error(mode === 'person' ? '人物识别错误:' : '姿势识别错误:', error);
+      setRecognitionResult(mode === 'person' ? '人物识别失败，请重试' : '姿势识别失败，请重试');
     }
   };
 
@@ -369,7 +429,7 @@ ${result.split('\n').join('\n')}
       const photo = await camera.current?.takePhoto({
         flash: 'off',
       });
-      
+
       if (photo?.path) {
         await recognizeImage(photo.path);
       }
@@ -377,6 +437,14 @@ ${result.split('\n').join('\n')}
       console.error('拍照失败:', error);
       Alert.alert('错误', '无法获取图像');
     }
+  };
+
+  const handleDetectPeople = async () => {
+    await analyzePeopleOrPose('person');
+  };
+
+  const handleDetectPose = async () => {
+    await analyzePeopleOrPose('pose');
   };
 
   // 监听应用状态变化
@@ -520,6 +588,12 @@ ${result.split('\n').join('\n')}
           </View>
         ) : null}
 
+        <PersonPoseOverlay
+          result={personPoseResult}
+          showPeople={showPeopleOverlay}
+          showPose={showPoseOverlay}
+        />
+
         {/* 构图图层：九宫格、人形轮廓、辅助线、参考图 */}
         <MainScreen analysis={compositionAnalysis} />
 
@@ -584,11 +658,25 @@ ${result.split('\n').join('\n')}
             {isRecording ? '停止录制' : '开始录制'}
           </Text>
         </TouchableOpacity>
-        <TouchableOpacity 
+        <TouchableOpacity
           style={styles.button}
           onPress={handleRecognize}
         >
           <Text style={styles.buttonText}>识别</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.button}
+          onPress={handleDetectPeople}
+          testID="detect-people-button"
+        >
+          <Text style={styles.buttonText}>人物</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.button}
+          onPress={handleDetectPose}
+          testID="detect-pose-button"
+        >
+          <Text style={styles.buttonText}>姿势</Text>
         </TouchableOpacity>
       </View>
     </View>

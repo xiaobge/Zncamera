@@ -468,6 +468,111 @@ describe('composition layer', () => {
   });
 });
 
+describe('person and pose recognition', () => {
+  const personJson = JSON.stringify({
+    peopleCount: 1,
+    people: [
+      {
+        id: 1,
+        box: {x: 50, y: 52, width: 36, height: 78},
+        framing: '全身',
+        facing: '正面',
+      },
+    ],
+    summary: '画面中有1人，全身入镜',
+  });
+
+  const poseJson = JSON.stringify({
+    peopleCount: 1,
+    people: [
+      {
+        id: 1,
+        box: {x: 50, y: 52, width: 36, height: 78},
+        pose: '站立',
+        poseDetail: '双手自然下垂',
+        keypoints: [
+          {name: 'nose', x: 50, y: 14},
+          {name: 'left_shoulder', x: 40, y: 28},
+          {name: 'right_shoulder', x: 60, y: 28},
+          {name: 'left_elbow', x: 34, y: 42},
+          {name: 'right_elbow', x: 66, y: 42},
+          {name: 'left_wrist', x: 32, y: 56},
+          {name: 'right_wrist', x: 68, y: 56},
+          {name: 'left_hip', x: 44, y: 58},
+          {name: 'right_hip', x: 56, y: 58},
+          {name: 'left_knee', x: 43, y: 76},
+          {name: 'right_knee', x: 57, y: 76},
+          {name: 'left_ankle', x: 42, y: 94},
+          {name: 'right_ankle', x: 58, y: 94},
+        ],
+      },
+    ],
+    summary: '1人站立',
+  });
+
+  test('detects people and draws a person box', async () => {
+    mockTakePhoto.mockResolvedValue({path: '/tmp/photo.jpg'});
+    mockReadFile.mockResolvedValue('BASE64');
+    mockCreateCompletion.mockResolvedValue({
+      choices: [{message: {content: personJson}}],
+    });
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      await findButton(root, '人物').props.onPress();
+    });
+
+    const request = mockCreateCompletion.mock.calls[0][0];
+    expect(request.messages[0].content[0].text).toContain('人物');
+    expect(root.findAllByProps({testID: 'person-box-1'})).not.toHaveLength(0);
+    const texts = root.findAllByType(Text).map(text => text.props.children);
+    expect(texts.some(t => String(t).includes('检测到 1 人'))).toBe(true);
+    expect(getGuide(root).areas[0].text).toBe('全身人像区域');
+  });
+
+  test('detects pose and draws the skeleton', async () => {
+    mockTakePhoto.mockResolvedValue({path: '/tmp/photo.jpg'});
+    mockReadFile.mockResolvedValue('BASE64');
+    mockCreateCompletion.mockResolvedValue({
+      choices: [{message: {content: poseJson}}],
+    });
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      await findButton(root, '姿势').props.onPress();
+    });
+
+    const request = mockCreateCompletion.mock.calls[0][0];
+    expect(request.messages[0].content[0].text).toContain('姿势');
+    expect(root.findAllByProps({testID: 'pose-skeleton-1'})).not.toHaveLength(0);
+    expect(root.findAllByProps({testID: 'pose-label-1'})).not.toHaveLength(0);
+    const texts = root.findAllByType(Text).map(text => text.props.children);
+    expect(texts.some(t => String(t).includes('站立'))).toBe(true);
+  });
+
+  test('person detection still works with zoom and composition overlays', async () => {
+    mockTakePhoto.mockResolvedValue({path: '/tmp/photo.jpg'});
+    mockReadFile.mockResolvedValue('BASE64');
+    mockCreateCompletion.mockResolvedValue({
+      choices: [{message: {content: personJson}}],
+    });
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      findPreset(root, '2x').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await findButton(root, '人物').props.onPress();
+    });
+
+    expect(getCameraZoom(root)).toBe(2);
+    expect(getGuide(root).lines).toEqual(THIRDS);
+    expect(root.findAllByProps({testID: 'person-pose-overlay'})).not.toHaveLength(
+      0,
+    );
+  });
+});
+
 describe('autofocus on master', () => {
   function tapPreview(
     root: ReactTestRenderer.ReactTestInstance,
