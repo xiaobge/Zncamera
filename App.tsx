@@ -5,10 +5,22 @@
  * @format
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View, TouchableOpacity, Text, Alert, Platform, Linking, ScrollView, AppState, AppStateStatus } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  TouchableOpacity,
+  Text,
+  Alert,
+  Linking,
+  ScrollView,
+  AppState,
+  AppStateStatus,
+  Animated,
+  type LayoutChangeEvent,
+} from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
-import { Camera, useCameraDevice } from 'react-native-vision-camera';
+import { Camera, useCameraDevice, useCameraFormat } from 'react-native-vision-camera';
 import RNFS from 'react-native-fs';
 import OpenAI from 'openai';
 import MainScreen from './MainScreen';
@@ -24,11 +36,33 @@ import {
   isPresetActive,
 } from './src/zoom';
 
+const FOCUS_BOX_SIZE = 72;
+const TAP_MOVE_THRESHOLD = 12;
+
+type FocusIndicator = {
+  x: number;
+  y: number;
+  key: number;
+};
+
+type TapTracker = {
+  x: number;
+  y: number;
+  moved: boolean;
+  multiTouch: boolean;
+};
+
 export default function App() {
   // 相机引用
   const camera = useRef<Camera>(null);
   // 后置摄像头
   const device = useCameraDevice('back');
+  // 优先相位检测对焦，连续自动对焦更顺畅
+  const format = useCameraFormat(device, [
+    { autoFocusSystem: 'phase-detection' },
+    { photoResolution: 'max' },
+    { videoResolution: 'max' },
+  ]);
   // 权限状态
   const [hasPermission, setHasPermission] = useState(false);
   // 录制状态
@@ -43,6 +77,11 @@ export default function App() {
   const [selectedZoom, setSelectedZoom] = useState<number | null>(null);
   // 双指捏合开始时的指间距离和变焦倍数
   const pinchStart = useRef<{ distance: number; zoom: number } | null>(null);
+  const [focusIndicator, setFocusIndicator] = useState<FocusIndicator | null>(null);
+  const [cameraSize, setCameraSize] = useState({ width: 0, height: 0 });
+  const focusAnim = useRef(new Animated.Value(0)).current;
+  const focusHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tapTracker = useRef<TapTracker | null>(null);
 
   const zoomRange = useMemo(() => getZoomRange(device), [device]);
   const zoomPresets = useMemo(() => getZoomPresets(zoomRange), [zoomRange]);
@@ -91,7 +130,132 @@ export default function App() {
   // 在组件挂载时检查权限
   useEffect(() => {
     checkPermissions();
+
+    return () => {
+      if (focusHideTimer.current) {
+        clearTimeout(focusHideTimer.current);
+      }
+    };
   }, []);
+
+  const showFocusIndicator = useCallback(
+    (x: number, y: number) => {
+      if (focusHideTimer.current) {
+        clearTimeout(focusHideTimer.current);
+      }
+
+      setFocusIndicator({ x, y, key: Date.now() });
+      focusAnim.setValue(0);
+
+      Animated.sequence([
+        Animated.timing(focusAnim, {
+          toValue: 1,
+          duration: 180,
+          useNativeDriver: true,
+        }),
+        Animated.timing(focusAnim, {
+          toValue: 0.85,
+          duration: 120,
+          useNativeDriver: true,
+        }),
+      ]).start();
+
+      focusHideTimer.current = setTimeout(() => {
+        Animated.timing(focusAnim, {
+          toValue: 0,
+          duration: 220,
+          useNativeDriver: true,
+        }).start(({ finished }) => {
+          if (finished) {
+            setFocusIndicator(null);
+          }
+        });
+      }, 900);
+    },
+    [focusAnim],
+  );
+
+  const onCameraLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setCameraSize({ width, height });
+  }, []);
+
+  const focusAtPoint = useCallback(
+    async (x: number, y: number) => {
+      if (!device?.supportsFocus || !camera.current) {
+        return;
+      }
+
+      const clampedX = Math.max(0, Math.min(x, cameraSize.width || x));
+      const clampedY = Math.max(0, Math.min(y, cameraSize.height || y));
+
+      showFocusIndicator(clampedX, clampedY);
+
+      try {
+        await camera.current.focus({ x: clampedX, y: clampedY });
+      } catch (error) {
+        console.warn('对焦失败:', error);
+      }
+    },
+    [cameraSize.height, cameraSize.width, device?.supportsFocus, showFocusIndicator],
+  );
+
+  const onPreviewTouchStart = useCallback((event: GestureResponderEvent) => {
+    const touch = event.nativeEvent.touches[0];
+    if (!touch) {
+      return;
+    }
+
+    tapTracker.current = {
+      x: touch.locationX,
+      y: touch.locationY,
+      moved: false,
+      multiTouch: event.nativeEvent.touches.length > 1,
+    };
+  }, []);
+
+  const onPreviewTouchMove = useCallback((event: GestureResponderEvent) => {
+    const tracker = tapTracker.current;
+    if (!tracker) {
+      return;
+    }
+
+    if (event.nativeEvent.touches.length > 1) {
+      tracker.multiTouch = true;
+      return;
+    }
+
+    const touch = event.nativeEvent.touches[0];
+    if (!touch) {
+      return;
+    }
+
+    const dx = Math.abs(touch.locationX - tracker.x);
+    const dy = Math.abs(touch.locationY - tracker.y);
+    if (dx > TAP_MOVE_THRESHOLD || dy > TAP_MOVE_THRESHOLD) {
+      tracker.moved = true;
+    }
+  }, []);
+
+  const onPreviewTouchEnd = useCallback(
+    (event: GestureResponderEvent) => {
+      const tracker = tapTracker.current;
+      tapTracker.current = null;
+
+      if (!tracker || tracker.multiTouch || tracker.moved) {
+        return;
+      }
+
+      const touch = event.nativeEvent.changedTouches[0];
+      const x = touch?.locationX ?? tracker.x;
+      const y = touch?.locationY ?? tracker.y;
+
+      focusAtPoint(x, y).catch(() => {
+        // Errors are already handled inside focusAtPoint.
+      });
+    },
+    [focusAtPoint],
+  );
 
   // 添加打开设置的功能
   const openSettings = async () => {
@@ -204,7 +368,6 @@ ${result.split('\n').join('\n')}
     try {
       const photo = await camera.current?.takePhoto({
         flash: 'off',
-        qualityPrioritization: 'quality'
       });
       
       if (photo?.path) {
@@ -292,33 +455,70 @@ ${result.split('\n').join('\n')}
     );
   }
 
+  const focusScale = focusAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1.35, 1],
+  });
+
   return (
     <View style={styles.container}>
-      {/* 捏合手势由 JS 处理，这样变焦倍数显示和预设按钮才能与实际变焦保持一致 */}
+      {/* 捏合手势由 JS 处理，这样变焦倍数显示和预设按钮才能与实际变焦保持一致；
+          单击对焦走 onTouch*，不抢走双指捏合的 responder */}
       <View
         style={styles.cameraContainer}
         collapsable={false}
         testID="camera-gesture-area"
+        onLayout={onCameraLayout}
         onStartShouldSetResponder={isPinch}
         onMoveShouldSetResponder={isPinch}
         onResponderGrant={onPinchStart}
         onResponderMove={onPinchMove}
         onResponderRelease={onPinchEnd}
         onResponderTerminate={onPinchEnd}
+        onTouchStart={device.supportsFocus ? onPreviewTouchStart : undefined}
+        onTouchMove={device.supportsFocus ? onPreviewTouchMove : undefined}
+        onTouchEnd={device.supportsFocus ? onPreviewTouchEnd : undefined}
+        accessibilityLabel="点击对焦"
       >
         <Camera
           ref={camera}
           style={styles.camera}
           device={device}
+          format={format}
           isActive={isCameraActive}
           photo={true}
           video={true}
           audio={true}
           zoom={zoom}
         />
-        
+
         {/* 红圈 */}
-        <View style={styles.redCircle} />
+        <View style={styles.redCircle} pointerEvents="none" />
+
+        {focusIndicator ? (
+          <Animated.View
+            key={focusIndicator.key}
+            pointerEvents="none"
+            testID="focus-indicator"
+            style={[
+              styles.focusBox,
+              {
+                left: focusIndicator.x - FOCUS_BOX_SIZE / 2,
+                top: focusIndicator.y - FOCUS_BOX_SIZE / 2,
+                opacity: focusAnim,
+                transform: [{ scale: focusScale }],
+              },
+            ]}
+          />
+        ) : null}
+
+        {device.supportsFocus ? (
+          <View style={styles.afHint} pointerEvents="none">
+            <Text style={styles.afHintText} testID="autofocus-hint">
+              连续自动对焦 · 点按画面对焦
+            </Text>
+          </View>
+        ) : null}
 
         {/* 构图图层：九宫格、人形轮廓、辅助线、参考图 */}
         <MainScreen analysis={compositionAnalysis} />
@@ -328,7 +528,7 @@ ${result.split('\n').join('\n')}
           {/* 添加可滚动的识别结果显示区域 */}
           {recognitionResult ? (
             <View style={styles.resultContainer}>
-              <ScrollView 
+              <ScrollView
                 style={styles.resultScroll}
                 showsVerticalScrollIndicator={true}
               >
@@ -442,6 +642,29 @@ const styles = StyleSheet.create({
     left: '50%',
     marginTop: -50,  // 负的高度的一半
     marginLeft: -50, // 负的宽度的一半
+  },
+  focusBox: {
+    position: 'absolute',
+    width: FOCUS_BOX_SIZE,
+    height: FOCUS_BOX_SIZE,
+    borderWidth: 1.5,
+    borderColor: '#F5D76E',
+    backgroundColor: 'transparent',
+  },
+  afHint: {
+    position: 'absolute',
+    // 构图开关在状态栏下方，提示放在开关下面，避免互相挡住
+    top: 100,
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    zIndex: 2,
+  },
+  afHintText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    letterSpacing: 0.2,
   },
   permissionText: {
     padding: 20,

@@ -12,8 +12,14 @@ import App from '../App';
 import {CompositionGuide} from '../CompositionGuide';
 import {ImageOverlay} from '../ImageOverlay';
 
-let mockDevice: {minZoom: number; maxZoom: number; neutralZoom: number};
+let mockDevice: {
+  minZoom: number;
+  maxZoom: number;
+  neutralZoom: number;
+  supportsFocus?: boolean;
+};
 const mockTakePhoto = jest.fn();
+const mockFocus = jest.fn();
 const mockReadFile = jest.fn();
 const mockCreateCompletion = jest.fn();
 
@@ -25,6 +31,7 @@ jest.mock('react-native-vision-camera', () => {
     static requestCameraPermission = async () => 'granted';
     static requestMicrophonePermission = async () => 'granted';
     takePhoto = (...args: unknown[]) => mockTakePhoto(...args);
+    focus = (...args: unknown[]) => mockFocus(...args);
     render() {
       return mockReact.createElement('CameraView', this.props);
     }
@@ -32,6 +39,7 @@ jest.mock('react-native-vision-camera', () => {
   return {
     Camera: MockCamera,
     useCameraDevice: () => mockDevice,
+    useCameraFormat: () => undefined,
   };
 });
 
@@ -123,11 +131,14 @@ const THIRDS = ['thirds-v1', 'thirds-v2', 'thirds-h1', 'thirds-h2'];
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.useRealTimers();
   jest.spyOn(console, 'log').mockImplementation(() => {});
-  mockDevice = {minZoom: 1, maxZoom: 8, neutralZoom: 1};
+  mockDevice = {minZoom: 1, maxZoom: 8, neutralZoom: 1, supportsFocus: true};
+  mockFocus.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
 });
 
@@ -454,5 +465,102 @@ describe('composition layer', () => {
 
     expect(getGuide(root).lines).toEqual(THIRDS);
     expect(getGuide(root).areas[0].text).toBe('主体位置');
+  });
+});
+
+describe('autofocus on master', () => {
+  function tapPreview(
+    root: ReactTestRenderer.ReactTestInstance,
+    x: number,
+    y: number,
+  ) {
+    const area = getGestureArea(root);
+    area.props.onTouchStart({
+      nativeEvent: {
+        touches: [{locationX: x, locationY: y}],
+      },
+    });
+    area.props.onTouchEnd({
+      nativeEvent: {
+        touches: [],
+        changedTouches: [{locationX: x, locationY: y}],
+      },
+    });
+  }
+
+  test('shows the autofocus hint when focus is supported', async () => {
+    const root = await renderApp();
+    const hint = root.findAllByProps({testID: 'autofocus-hint'})[0];
+    expect(hint.props.children).toBe('连续自动对焦 · 点按画面对焦');
+  });
+
+  test('tapping the preview focuses the camera and keeps zoom/composition', async () => {
+    jest.useFakeTimers();
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      findPreset(root, '2x').props.onPress();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      tapPreview(root, 120, 240);
+      await Promise.resolve();
+    });
+
+    expect(mockFocus).toHaveBeenCalledWith({x: 120, y: 240});
+    expect(root.findAllByProps({testID: 'focus-indicator'})).not.toHaveLength(0);
+    expect(getCameraZoom(root)).toBe(2);
+    expect(getGuide(root).lines).toEqual(THIRDS);
+
+    await ReactTestRenderer.act(async () => {
+      jest.advanceTimersByTime(1500);
+    });
+  });
+
+  test('pinch still zooms and does not trigger focus', async () => {
+    const root = await renderApp();
+
+    await ReactTestRenderer.act(async () => {
+      getGestureArea(root).props.onTouchStart({
+        nativeEvent: {
+          touches: [
+            {locationX: 100, locationY: 100},
+            {locationX: 200, locationY: 100},
+          ],
+        },
+      });
+      getGestureArea(root).props.onTouchMove({
+        nativeEvent: {
+          touches: [
+            {locationX: 100, locationY: 100},
+            {locationX: 200, locationY: 100},
+          ],
+        },
+      });
+      getGestureArea(root).props.onTouchEnd({
+        nativeEvent: {
+          touches: [],
+          changedTouches: [{locationX: 100, locationY: 100}],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mockFocus).not.toHaveBeenCalled();
+
+    await pinch(
+      root,
+      pinchEvent([100, 300], [200, 300]),
+      pinchEvent([50, 300], [250, 300]),
+    );
+    expect(getCameraZoom(root)).toBe(2);
+  });
+
+  test('hides autofocus UI when the device cannot focus', async () => {
+    mockDevice = {minZoom: 1, maxZoom: 8, neutralZoom: 1, supportsFocus: false};
+    const root = await renderApp();
+
+    expect(root.findAllByProps({testID: 'autofocus-hint'})).toHaveLength(0);
+    expect(getGestureArea(root).props.onTouchEnd).toBeUndefined();
   });
 });
